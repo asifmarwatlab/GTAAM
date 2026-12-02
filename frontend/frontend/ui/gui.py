@@ -2,6 +2,7 @@ from __future__ import annotations
 from datetime import datetime
 import ctypes
 import json
+import re
 import sys
 import threading
 from pathlib import Path
@@ -21,8 +22,6 @@ from PyQt6.QtWidgets import (
 import httpx
 import numpy as np
 
-from click import group
-from matplotlib.pyplot import box
 from ui.panels.layer_statistics import MapBox, _project_defaults
 from ui.panels.attribute_table import AttributeTableWindow
 import Analysis
@@ -2390,10 +2389,10 @@ class MainWindow(QMainWindow):
         elif operation == "slope":
             units = values["output_units"]
             payload["units"] = "percent" if units == "Percent rise" else "degrees"
-            payload["method"] = "geodesic" if values.get("method") == "Geodesic" else "planar"
+            payload["method"] = {"Planar": "planar", "Geodesic": "geodesic"}.get(values.get("method"), "auto")
         elif operation == "aspect":
             payload["flat_as_minus_one"] = values["flat_areas_as_-1"]
-            payload["method"] = "geodesic" if values.get("method") == "Geodesic" else "planar"
+            payload["method"] = {"Planar": "planar", "Geodesic": "geodesic"}.get(values.get("method"), "auto")
         elif operation == "contours":
             payload.update({
                 "interval": values["interval"],
@@ -2458,6 +2457,53 @@ class MainWindow(QMainWindow):
             self.show_toast(f"Contours created · {feature_count} levels")
         else:
             self.show_toast(f"{tool['label']} created · {layer.name}")
+
+    # ----- Tools > Data Management > Reproject ------------------------------------
+    def run_reproject(self, tool: dict, values: dict) -> None:
+        source_name = values.get("input_raster")
+        source = next((l for l in self.ws.rasters() if l.name == source_name), None)
+        if source is None:
+            raise ValueError("Load a raster before running Reproject.")
+        target = str(values.get("target_crs", ""))
+        if target.lower().startswith("automatic"):                 # UTM zone from the middle of the raster
+            b = source.bounds
+            if not b or "4326" not in str(source.crs):
+                raise ValueError("Automatic needs a raster in degrees (WGS 84). Pick a UTM zone instead.")
+            lon, lat = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+            zone = min(60, max(1, int((lon + 180) // 6) + 1))
+            epsg = (32600 if lat >= 0 else 32700) + zone
+        else:
+            code = re.search(r"EPSG:(\d+)", target)
+            if not code:
+                raise ValueError("Choose a target coordinate system.")
+            epsg = int(code.group(1))
+        text = str(values.get("resampling", "")).lower()
+        method = "nearest" if text.startswith("nearest") else "cubic" if text.startswith("cubic") else "bilinear"
+        result = self.api_post("/tools/data-management/reproject",
+                               {"layer_id": source.id, "epsg": epsg, "method": method})
+        info = result.get("layer")
+        if not isinstance(info, dict) or not info.get("id"):
+            raise RuntimeError("Backend did not return a reprojected layer.")
+        layer_id = info["id"]
+        layer_name = info.get("name") or f"{source.name}_reprojected"
+        rgba = self._decode_raster_image(self.api_get_bytes(f"/file/export/map-image/{layer_id}"))
+        stats_result = self.api_get(f"/file/export/statistics/{layer_id}")
+        histogram_result = self.api_get(f"/analysis/quality-statistics/histogram/{layer_id}", {"bins": 30})
+        stats = {
+            "min": stats_result["min"], "max": stats_result["max"], "mean": stats_result["mean"],
+            "std": stats_result["std_dev"], "median": stats_result["median"],
+            "count": stats_result["count"], "nodata_count": stats_result["nodata_count"],
+            "hist": np.asarray(histogram_result["counts"]),
+            "edges": np.asarray(histogram_result["bin_edges"]),
+        }
+        layer = self.ws.add_raster_image(layer_id, layer_name, rgba, f"Reprojected from {source.name}", info, stats)
+        self.contents.rebuild()
+        self.map.canvas.invalidate()
+        self.on_layer_selected(layer.id)
+        if self._is_far_from_others(layer):                  # the result may be off screen: go to it
+            self.map.canvas.zoom_to_layer(layer.id)
+        self.mark_dirty()
+        self.show_toast(f"Reproject created \u00b7 {layer.name}")
 
     # ----- toggles / panes --------------------------------------------------
     def is_on(self, key: str) -> bool:
@@ -2660,6 +2706,57 @@ class MainWindow(QMainWindow):
 
     def act_full_extent(self) -> None:
         self.map.canvas.fit()
+
+    # ----- View > Bookmark: save the view you are looking at, jump back to it later -----
+    def act_bookmark(self) -> None:
+        from PyQt6.QtGui import QCursor
+        marks = self.ws.bookmarks()
+        menu = QMenu(self)
+        menu.addAction(icon("plus", "#244557", 18), "Add bookmark\u2026", self._bookmark_add)
+        if marks:
+            menu.addSeparator()
+            for b in marks:
+                menu.addAction(icon("bookmark", "#244557", 18), b["name"],
+                               lambda _=False, b=b: self._bookmark_go(b))
+            menu.addSeparator()
+            rename = menu.addMenu("Rename")
+            delete = menu.addMenu("Delete")
+            for b in marks:
+                rename.addAction(b["name"], lambda _=False, b=b: self._bookmark_rename(b))
+                delete.addAction(b["name"], lambda _=False, b=b: self._bookmark_delete(b))
+        menu.exec(QCursor.pos())
+
+    def _bookmark_ask_name(self, title: str, start: str, skip_id: str | None = None) -> str | None:
+        name, ok = QInputDialog.getText(self, title, "Bookmark name:", text=start)
+        name = name.strip()
+        if not ok or not name:
+            return None
+        if self.ws.bookmark_name_taken(name, skip_id):
+            self.show_toast(f"This map already has a bookmark called \u201c{name}\u201d")
+            return None
+        return name
+
+    def _bookmark_add(self) -> None:
+        name = self._bookmark_ask_name("Add bookmark", f"Bookmark {len(self.ws.bookmarks()) + 1}")
+        if name is None:
+            return
+        self.ws.add_bookmark(name, self.map.canvas.view_extent())
+        self.mark_dirty()
+        self.show_toast(f"Bookmark \u201c{name}\u201d saved")
+
+    def _bookmark_go(self, mark: dict) -> None:
+        self.map.canvas.zoom_to_extent(mark["extent"])
+
+    def _bookmark_rename(self, mark: dict) -> None:
+        name = self._bookmark_ask_name("Rename bookmark", mark["name"], mark["id"])
+        if name is not None:
+            mark["name"] = name
+            self.mark_dirty()
+
+    def _bookmark_delete(self, mark: dict) -> None:
+        self.ws.bookmarks().remove(mark)
+        self.mark_dirty()
+        self.show_toast(f"Bookmark \u201c{mark['name']}\u201d deleted")
 
     def act_zoom_selected(self) -> None:
         if not self.selected:
@@ -3008,14 +3105,12 @@ class MainWindow(QMainWindow):
         if gui.get("ramp"):
             self.ws.ramp_name = gui["ramp"]
         bottom_first = list(reversed(layers))                  # the backend lists the top layer first
-        for kind in ("raster", "vector"):
+        for kind in ("raster", "basemap", "vector"):
             for info in (i for i in bottom_first if i["kind"] == kind):
                 try:
                     self._draw_one(info)
                 except Exception as exc:
                     notes.append(f"{info['name']}: {_message(exc)}")
-        notes += [f"{i['name']}: basemap layers cannot be drawn in this window yet"
-                  for i in layers if i["kind"] == "basemap"]
         saved = gui.get("layers", {})
         for lyr in self.ws.layers:                             # visibility, opacity, order the user had
             s = saved.get(lyr.id)
@@ -3031,9 +3126,17 @@ class MainWindow(QMainWindow):
         self.ws.regions = [[tuple(p) for p in poly] for poly in gui.get("regions", [])]
         return notes
 
+    def _show_basemap(self, info: dict) -> Layer:
+        """Fetch the basemap picture from the backend and put it on the map (under the other layers)."""
+        lid = info["id"]
+        rgba = self._decode_raster_image(self.api_get_bytes(f"/file/export/basemap-image/{lid}"))
+        return self.ws.add_basemap_image(lid, info["name"], rgba, info.get("source") or "", info)
+
     def _draw_one(self, info: dict) -> None:
         lid = info["id"]
-        if info["kind"] == "raster":                           # same steps as Add Raster
+        if info["kind"] == "basemap":
+            self._show_basemap(info)
+        elif info["kind"] == "raster":                           # same steps as Add Raster
             d = info["display"]
             rgba = self._decode_raster_image(self.api_get_bytes(f"/file/export/map-image/{lid}?ramp={d['ramp']}"))
             s, h = d["statistics"], d["histogram"]
@@ -3177,6 +3280,8 @@ class MainWindow(QMainWindow):
             )
             elif kind == "vector":
                 info = self.api_post("/file/add-data/vector", payload)
+            elif kind == "basemap":
+                info = self.api_post("/file/add-data/basemap", payload)
             else:
                 raise ValueError(
                 f"Unsupported data type: {kind}"
@@ -3198,6 +3303,24 @@ class MainWindow(QMainWindow):
                     self.map.canvas.fit()
                 self.mark_dirty()
                 self.show_toast(f"Vector added successfully: {file_name}")
+                return
+
+            if kind == "basemap":
+                try:
+                    layer = self._show_basemap(info)
+                except Exception:
+                    try:
+                        httpx.delete(f"{BASE_URL}{API_PREFIX}/file/add-data/layers/{info['id']}", timeout=10)
+                    except Exception:
+                        pass
+                    raise
+                self.contents.rebuild()
+                self.map.canvas.invalidate()
+                self.on_layer_selected(layer.id)
+                if not any(l.group == "raster" for l in self.ws.layers):
+                    self.map.canvas.fit()
+                self.mark_dirty()
+                self.show_toast(f"Basemap added successfully: {file_name}")
                 return
 
             if kind == "raster":
@@ -3235,13 +3358,37 @@ class MainWindow(QMainWindow):
                 self.map.canvas.invalidate()
                 self.on_layer_selected(layer.id)
                 self.map.canvas.fit()
+                far = self._is_far_from_others(layer)
+                if far:                                  # a tile far from the rest would be a tiny speck: show it
+                    self.map.canvas.zoom_to_layer(layer.id)
                 self.mark_dirty()
+                if far:
+                    self.show_toast(f"Added {file_name}. It is far from your other layers - "
+                                    "use Full Extent to see them all.", 6000)
+                    return
 
             self.show_toast(f"Raster added successfully: {file_name}")
 
         except Exception as e:
             traceback.print_exc()
             self.show_toast(f"Add {kind} failed: {_message(e)}")
+
+    def _is_far_from_others(self, layer) -> bool:
+        """True when the new raster is a small part of the map that fits all visible rasters (a distant tile)."""
+        try:
+            others = [l for l in self.ws.rasters() if l is not layer and l.visible]
+            if not others:
+                return False
+            t = self.ws.placement(layer)
+            if t is None:
+                return False
+            shape = layer.rgba.shape[:2]
+            bx0, by0, bx1, by1 = map_geometry.canvas_box(t, (shape[1], shape[0]))
+            x0, y0, x1, y1 = self.ws.extent_cells()
+            whole = max(x1 - x0, y1 - y0)
+            return whole > 0 and max(bx1 - bx0, by1 - by0) / whole < 0.2
+        except Exception:
+            return False
 
     def act_add_raster(self) -> None:
         self._add_data("Add raster", "Raster (*.tif *.tiff *.img *.asc);;All files (*)", "raster")
@@ -3265,7 +3412,8 @@ class MainWindow(QMainWindow):
         self._add_vector_flow(folder)
 
     def act_add_basemap(self) -> None:
-        self._add_data("Add basemap", "Basemap (*.tif *.tiff *.png *.jpg);;All files (*)", "basemap")
+        self._add_data("Add basemap (a georeferenced image on this computer)",
+                       "Georeferenced image (*.tif *.tiff);;All files (*)", "basemap")
 
     # ----- File > Export -----------------------------------------------------------
     def _pick_layer(self, title: str, layers: list, what: str):

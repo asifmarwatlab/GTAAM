@@ -91,3 +91,17 @@ def test_all_setting_groups_have_defaults_and_validate(client):
     for bad in ({"decimal_places": 9}, {"slope_unit": "radians"}, {"hillshade_altitude": 95},
                 {"contour_interval": 0}, {"auto_save_minutes": 7}):
         assert client.put(f"{API}/file/project/settings", json=bad).status_code == 422
+
+
+def test_old_project_with_match_arcmap_still_opens_and_drops_it(client, tmp_path):
+    import json
+    p = tmp_path / "old.json"
+    client.post(f"{API}/file/project/new", json={"name": "old"})
+    saved = client.post(f"{API}/file/project/save-as", json={"path": str(p)}).json()["path"]
+    doc = json.loads(open(saved, encoding="utf-8").read())
+    doc["settings"] = {**doc.get("settings", {}), "match_arcmap": True, "slope_method": "planar"}
+    open(saved, "w", encoding="utf-8").write(json.dumps(doc))
+    client.post(f"{API}/file/project/new", json={"name": "other"})
+    assert client.post(f"{API}/file/project/open", json={"path": saved}).status_code == 200
+    s = client.get(f"{API}/file/project/settings").json()
+    assert "match_arcmap" not in s and s["slope_method"] == "planar"      # saved choice kept, old switch gone

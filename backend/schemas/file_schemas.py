@@ -1,3 +1,4 @@
+import math
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -25,6 +26,34 @@ class CanvasLayer(BaseModel):
     opacity: float = Field(1.0, ge=0.0, le=1.0)
 
 
+class Bookmark(BaseModel):
+    """A saved view of one canvas: a name and the part of the map it showed.
+    The extent is in canvas cells (x0, y0, x1, y1), the same units the canvas draws in."""
+    id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=80)
+    extent: list[float] = Field(min_length=4, max_length=4)
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("a bookmark needs a name")
+        return v
+
+    @field_validator("extent")
+    @classmethod
+    def _extent_is_a_box(cls, v: list[float]) -> list[float]:
+        if not all(math.isfinite(x) for x in v):
+            raise ValueError("bookmark extent must be finite numbers")
+        if not (v[2] > v[0] and v[3] > v[1]):
+            raise ValueError("bookmark extent must be (x0, y0, x1, y1) with x1 > x0 and y1 > y0")
+        return v
+
+
+MAX_BOOKMARKS = 100
+
+
 class Canvas(BaseModel):
     """A map canvas: its own list of layers (top first), view and drawn regions.
     The layer data itself is shared - a layer can be in several canvases."""
@@ -33,6 +62,18 @@ class Canvas(BaseModel):
     view: dict | None = None          # zoom and pan, kept for the window
     regions: list | None = None       # editing regions drawn on this canvas
     layers: list[CanvasLayer] = []
+    bookmarks: list[Bookmark] = []    # saved views of this canvas (View > Bookmark)
+
+    @field_validator("bookmarks")
+    @classmethod
+    def _bookmarks_are_distinct(cls, v: list[Bookmark]) -> list[Bookmark]:
+        if len(v) > MAX_BOOKMARKS:
+            raise ValueError(f"a canvas can hold at most {MAX_BOOKMARKS} bookmarks")
+        if len({b.id for b in v}) != len(v):
+            raise ValueError("bookmark ids must be unique")
+        if len({b.name.lower() for b in v}) != len(v):
+            raise ValueError("two bookmarks on a canvas cannot have the same name")
+        return v
 
     @field_validator("layers")
     @classmethod
@@ -107,9 +148,8 @@ class VectorLayerNames(BaseModel):
 
 
 class AddBasemapRequest(BaseModel):
-    name: str = Field(min_length=1)
-    url_template: str = Field(min_length=1)   # e.g. https://tile.openstreetmap.org/{z}/{x}/{y}.png
-    attribution: str | None = None
+    path: str = Field(min_length=1)           # a georeferenced image file on this computer (GeoTIFF ...)
+    name: str | None = None                   # default: the file name
 
 
 class LayerUpdate(BaseModel):
@@ -151,8 +191,7 @@ class ProjectSettings(BaseModel):
     height_unit: Literal["metres", "feet"] = "metres"
     slope_unit: Literal["degrees", "percent"] = "degrees"
     # analysis defaults (a tool can still override them)
-    match_arcmap: bool = True
-    slope_method: Literal["planar", "geodesic"] = "planar"
+    slope_method: Literal["auto", "planar", "geodesic"] = "auto"
     hillshade_azimuth: float = Field(315.0, ge=0, le=360)
     hillshade_altitude: float = Field(45.0, ge=0, le=90)
     contour_interval: float = Field(100.0, gt=0)
@@ -177,8 +216,7 @@ class ProjectSettingsUpdate(BaseModel):
     area_unit: Literal["square_metres", "hectares", "square_kilometres", "acres"] | None = None
     height_unit: Literal["metres", "feet"] | None = None
     slope_unit: Literal["degrees", "percent"] | None = None
-    match_arcmap: bool | None = None
-    slope_method: Literal["planar", "geodesic"] | None = None
+    slope_method: Literal["auto", "planar", "geodesic"] | None = None
     hillshade_azimuth: float | None = Field(default=None, ge=0, le=360)
     hillshade_altitude: float | None = Field(default=None, ge=0, le=90)
     contour_interval: float | None = Field(default=None, gt=0)

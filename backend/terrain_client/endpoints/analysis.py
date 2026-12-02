@@ -14,6 +14,10 @@ class AnalysisApi(Endpoints):
     def distance(self, layer_id: str, points: list[XY]) -> dict:
         return self._h.post("/analysis/measure/distance", json={"layer_id": layer_id, "points": points})
 
+    def vector_lengths(self, layer_id: str, units: str = "metres") -> dict:
+        """Length of every line in a vector layer, plus the total."""
+        return self._h.get(f"/analysis/measure/vector-lengths/{layer_id}", params={"units": units})
+
     def area(self, layer_id: str, polygon: list[XY]) -> dict:
         return self._h.post("/analysis/measure/area", json={"layer_id": layer_id, "polygon": polygon})
 
@@ -42,13 +46,15 @@ class AnalysisApi(Endpoints):
         return self._h.post("/analysis/surface-analysis/hillshade", json={
             "layer_id": layer_id, "azimuth": azimuth, "altitude": altitude, "z_factor": z_factor})
 
-    def slope(self, layer_id: str, units: str = "degrees", method: str = "planar") -> dict:
-        """units: degrees | percent.  method: planar (Horn) | geodesic (3D on the ellipsoid, like ArcMap GEODESIC)"""
+    def slope(self, layer_id: str, units: str = "degrees", method: str = "auto") -> dict:
+        """units: degrees | percent.  method: auto (geodesic on a degree DEM, planar on a projected one) | planar (Horn)
+        | geodesic (3D on the ellipsoid, like ArcMap GEODESIC)"""
         return self._h.post("/analysis/surface-analysis/slope",
                             json={"layer_id": layer_id, "units": units, "method": method})
 
-    def aspect(self, layer_id: str, flat_as_minus_one: bool = False, method: str = "planar") -> dict:
-        """method: planar (Horn) | geodesic (on the ellipsoid for degree DEMs, like ArcMap GEODESIC)"""
+    def aspect(self, layer_id: str, flat_as_minus_one: bool = False, method: str = "auto") -> dict:
+        """method: auto (geodesic on a degree DEM, planar on a projected one) | planar (Horn)
+        | geodesic (on the ellipsoid for degree DEMs, like ArcMap GEODESIC)"""
         return self._h.post("/analysis/surface-analysis/aspect",
                             json={"layer_id": layer_id, "flat_as_minus_one": flat_as_minus_one, "method": method})
 

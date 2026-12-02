@@ -5,15 +5,17 @@ import csv
 import io
 import json
 import math
+import re
 from pathlib import Path
 
 from core.raster import utm
 from core.raster._deps import require_rasterio
+from core.raster.basemap import basemap_facts, read_basemap_rgba
 from core.raster.crs import is_geographic
 from core.raster.reader import read_raster
 from core.raster.writer import write_ascii_grid, write_geotiff, write_xyz_csv
 from core.vector.reader import SUPPORTED as SUPPORTED_VECTOR, list_layers as list_vector_file_layers, read_vector
-from core.render.map_image import render_png
+from core.render.map_image import encode_png, render_png
 from core.stats import histogram, layer_stats
 from core.vector.frame import to_cells
 from core.vector.writer import write_vector
@@ -160,10 +162,34 @@ def _vector_facts(data: dict) -> dict:
     return facts
 
 
-def add_basemap(name: str, url_template: str, attribution: str | None) -> dict:
-    layer = Layer(name=name, kind="basemap", source=url_template,
-                  meta={"attribution": attribution} if attribution else {})
-    return layer_store.add(layer).info()
+def add_basemap(path: str, name: str | None = None) -> dict:
+    """A basemap is a georeferenced picture on this computer, drawn under the DEM. The app is offline,
+    so a web address (an online map) is refused."""
+    if re.match(r"^[a-z][a-z0-9+.-]*://", path.strip(), re.I):
+        raise BadRequest("A basemap must be an image file on this computer. Online maps are not used "
+                         "because the app works offline.", code="basemap_not_a_file")
+    p = Path(path)
+    if not p.is_file():
+        raise FileNotFoundError(f"Basemap file not found: {path}")
+    try:
+        facts = basemap_facts(p)
+    except ValueError as exc:
+        raise BadRequest(str(exc), code="bad_basemap") from exc
+    except ImportError as exc:
+        raise BadRequest(str(exc), code="missing_dependency") from exc
+    return layer_store.add(Layer(name=name or p.stem, kind="basemap", source=str(p), meta=facts)).info()
+
+
+def basemap_image(layer_id: str, max_pixels: int | None = None) -> bytes:
+    """The basemap as an RGBA PNG (transparent where the file has no data)."""
+    layer = layer_store.get(layer_id)
+    if layer.kind != "basemap" or not layer.source:
+        raise BadRequest(f"Layer '{layer.name}' is not a basemap.", code="not_a_basemap")
+    limit = min(max_pixels or get_settings().max_png_pixels, get_settings().max_png_pixels)
+    try:
+        return encode_png(read_basemap_rgba(layer.source, limit))
+    except (ValueError, OSError) as exc:
+        raise BadRequest(str(exc), code="bad_basemap") from exc
 
 
 def list_layers() -> list[dict]:

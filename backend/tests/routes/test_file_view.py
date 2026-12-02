@@ -20,7 +20,7 @@ def test_add_raster_from_file_and_basemap(client, hill, tmp_path):
     r = client.post(f"{API}/file/add-data/raster", json={"path": path})
     assert r.status_code == 201 and r.json()["name"] == "dem" and r.json()["width"] == 100
     assert client.post(f"{API}/file/add-data/raster", json={"path": "missing.tif"}).status_code == 404
-    b = client.post(f"{API}/file/add-data/basemap", json={"name": "OSM", "url_template": "https://x/{z}/{x}/{y}.png"})
+    b = client.post(f"{API}/file/add-data/basemap", json={"path": path, "name": "Photo"})
     assert b.status_code == 201 and b.json()["kind"] == "basemap"
 
 
@@ -359,3 +359,56 @@ def test_export_vector_roundtrip(client, tmp_path):
         assert again.status_code == 201
     assert client.post(f"{API}/file/export/vector",
                        json={"layer_id": lid, "path": str(tmp_path / "o"), "format": "csv"}).status_code == 400   # lines, not points
+
+
+# ---- View > Bookmark: saved views, kept per canvas inside the project ----
+def _bm(bid, name, extent=(0.0, 0.0, 100.0, 80.0)):
+    return {"id": bid, "name": name, "extent": list(extent)}
+
+
+def test_bookmarks_are_saved_per_canvas_and_survive_reopen(client, hill, tmp_path):
+    tif = write_geotiff(hill, tmp_path / "dem.tif")
+    client.post(f"{API}/file/project/new", json={"name": "P"})
+    lid = client.post(f"{API}/file/add-data/raster", json={"path": tif}).json()["id"]
+    canvases = [
+        _canvas("c1", "Islamabad", [{"id": lid}], bookmarks=[_bm("b1", "Ridge", (10, 20, 60, 50)), _bm("b2", "Valley")]),
+        _canvas("c2", "Karachi", [{"id": lid}]),
+    ]
+    path = str(tmp_path / "bm.gtm")
+    assert client.post(f"{API}/file/project/save-as", json={"path": path, "canvases": canvases}).status_code == 200
+    client.post(f"{API}/file/project/save")                  # a save without canvases keeps them
+    client.post(f"{API}/file/project/new", json={"name": "Other"})
+    got = {c["id"]: c for c in client.post(f"{API}/file/project/open", json={"path": path}).json()["canvases"]}
+    assert [b["name"] for b in got["c1"]["bookmarks"]] == ["Ridge", "Valley"]
+    assert got["c1"]["bookmarks"][0]["extent"] == [10, 20, 60, 50]
+    assert got["c2"]["bookmarks"] == []
+
+
+def test_canvas_without_bookmarks_gets_an_empty_list(client, tmp_path):
+    client.post(f"{API}/file/project/new", json={"name": "P"})
+    path = str(tmp_path / "old.gtm")
+    client.post(f"{API}/file/project/save-as", json={"path": path, "canvases": [{"id": "c1", "name": "One"}]})
+    opened = client.post(f"{API}/file/project/open", json={"path": path}).json()
+    assert opened["canvases"][0]["bookmarks"] == []
+
+
+@pytest.mark.parametrize("bookmarks", [
+    [_bm("b1", "A"), _bm("b2", "a")],                        # same name, ignoring case
+    [_bm("b1", "A"), _bm("b1", "B")],                        # same id
+    [_bm("b1", "   ")],                                      # blank name
+    [_bm("b1", "A", (5, 5, 5, 9))],                          # no width
+    [{"id": "b1", "name": "A", "extent": [0, 0, 1]}],        # not four numbers
+])
+def test_bad_bookmarks_are_refused(client, tmp_path, bookmarks):
+    client.post(f"{API}/file/project/new", json={"name": "P"})
+    body = {"path": str(tmp_path / "x.gtm"), "canvases": [_canvas("c1", "One", [], bookmarks=bookmarks)]}
+    assert client.post(f"{API}/file/project/save-as", json=body).status_code == 422
+
+
+def test_bookmark_extent_must_be_finite():
+    from schemas.file_schemas import Bookmark
+    with pytest.raises(ValueError):
+        Bookmark(id="b", name="A", extent=[0, 0, 10, float("inf")])
+    with pytest.raises(ValueError):
+        Bookmark(id="b", name="A", extent=[0, float("nan"), 10, 5])
+

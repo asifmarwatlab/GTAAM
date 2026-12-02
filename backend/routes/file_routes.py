@@ -92,7 +92,7 @@ def vector_layers(path: str):
 
 @add_data_router.post("/basemap", response_model=LayerInfo, status_code=status.HTTP_201_CREATED)
 def add_basemap(req: AddBasemapRequest):
-    return service.add_basemap(req.name, req.url_template, req.attribution)
+    return service.add_basemap(req.path, req.name)
 
 
 @add_data_router.get("/layers", response_model=list[LayerInfo])
@@ -154,6 +154,12 @@ def layer_display(layer_id: str, bins: int = Query(30, ge=1, le=1000)):
 # File · Export  (/file/export)
 # ======================================================================
 export_router = APIRouter(prefix="/export", tags=["File · Export"])
+
+
+@export_router.get("/basemap-image/{layer_id}", response_class=Response)
+def basemap_image(layer_id: str, max_pixels: int | None = Query(None, ge=1)):
+    """A basemap layer as a colour PNG (transparent where the file has no data)."""
+    return Response(service.basemap_image(layer_id, max_pixels), media_type="image/png")
 
 
 @export_router.get("/map-image/{layer_id}", response_class=Response)

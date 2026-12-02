@@ -60,7 +60,8 @@ def test_every_backend_endpoint_is_reachable_through_the_client(client, tmp_path
     assert f.new_project("Upper Indus")["name"] == "Upper Indus"
     lid = f.add_raster(dem, name="DEM")["id"]
     assert f.add_vector(str(pts))["kind"] == "vector"
-    base = f.add_basemap("OSM", "https://tile.openstreetmap.org/{z}/{x}/{y}.png", "OSM contributors")
+    base = f.add_basemap(dem, name="Photo")
+    assert f.basemap_image(base["id"], max_pixels=2000)[:4] == b"\x89PNG"
     assert f.project_info()["dirty"] is True
     saved = f.save_project_as(str(tmp_path / "p.json"))
     assert saved["saved_layers"] == 3 and f.save_project()["dirty"] is False
@@ -122,6 +123,8 @@ def test_every_backend_endpoint_is_reachable_through_the_client(client, tmp_path
     # ---------- Analysis ----------
     a = api.analysis
     assert a.distance(lid, [(401400, 3698800), (401700, 3698800)])["total"] == pytest.approx(300)
+    vid = f.add_vector(str(pts))["id"]
+    assert a.vector_lengths(vid)["total"] == 0                              # an empty line layer
     assert a.area(lid, BOX)["area_m2"] == pytest.approx(90_000)
     prof = a.elevation_profile(lid, [(400500, 3698800), (402500, 3698800)], samples=40)
     assert len(prof["elevation"]) == 40 and prof["max"] > prof["min"]

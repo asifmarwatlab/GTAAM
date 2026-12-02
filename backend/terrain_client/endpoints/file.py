@@ -35,7 +35,7 @@ class FileApi(Endpoints):
     def update_project_settings(self, **changes) -> dict:
         """Change only the fields given, e.g. update_project_settings(analyze_in_utm=True, slope_unit="percent").
         Fields: analyze_in_utm, utm_zone ("auto"/"43N"), resampling, distance_unit, area_unit, height_unit,
-        slope_unit, match_arcmap, slope_method, hillshade_azimuth, hillshade_altitude, contour_interval,
+        slope_unit, slope_method, hillshade_azimuth, hillshade_altitude, contour_interval,
         decimal_places, scale_bar, coordinate_format, author, auto_save_minutes, preview_resolution,
         memory_limit_mb. See docs/PROJECT_SETTINGS.md for the allowed values."""
         return self._h.put("/file/project/settings", json=clean(changes))
@@ -57,10 +57,14 @@ class FileApi(Endpoints):
         """Layer names inside a GeoPackage / geodatabase / DXF ({"layers": []} for single-layer files)."""
         return self._h.get("/file/add-data/vector-layers", params={"path": path})
 
-    def add_basemap(self, name: str, url_template: str, attribution: str | None = None) -> dict:
-        return self._h.post("/file/add-data/basemap",
-                            json=clean({"name": name, "url_template": url_template,
-                                        "attribution": attribution}))
+    def add_basemap(self, path: str, name: str | None = None) -> dict:
+        """A georeferenced image file (GeoTIFF ...) drawn under the DEM. Files only: the app is offline."""
+        return self._h.post("/file/add-data/basemap", json=clean({"path": path, "name": name}))
+
+    def basemap_image(self, layer_id: str, max_pixels: int | None = None) -> bytes:
+        """The basemap as a colour PNG (transparent where the file has no data)."""
+        return self._h.get(f"/file/export/basemap-image/{layer_id}", expect="bytes",
+                           params={"max_pixels": max_pixels})
 
     def layers(self) -> list[dict]:
         """All layers, top of the drawing order first (feeds the Layers panel)."""

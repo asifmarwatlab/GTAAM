@@ -5,5 +5,5 @@ def require_rasterio():
     try:
         import rasterio
     except ImportError as exc:  # pragma: no cover
-        raise ImportError("rasterio is required for this operation: pip install rasterio") from exc
+        raise ImportError(f"rasterio could not be loaded ({exc}). Install it with: pip install rasterio") from exc
     return rasterio

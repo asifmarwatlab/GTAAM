@@ -152,6 +152,29 @@ def path_length(points, geographic: bool, unit: str = "metres") -> dict:
     return {"total": sum(segs), "segments": segs, "unit": UNIT_SYMBOLS[unit.lower()]}
 
 
+def geometry_length(geometry: dict | None, geographic: bool) -> float:
+    """Length in metres of a GeoJSON line (LineString, MultiLineString or a collection of them).
+    Points and polygons have no line length and give 0."""
+    if not geometry:
+        return 0.0
+    kind, coords = geometry.get("type"), geometry.get("coordinates")
+    if kind == "LineString":
+        return sum(segment_length(coords[i], coords[i + 1], geographic) for i in range(len(coords) - 1))
+    if kind == "MultiLineString":
+        return sum(geometry_length({"type": "LineString", "coordinates": c}, geographic) for c in coords)
+    if kind == "GeometryCollection":
+        return sum(geometry_length(g, geographic) for g in geometry.get("geometries", []))
+    return 0.0
+
+
+def feature_lengths(features: list[dict], geographic: bool, unit: str = "metres") -> dict:
+    """Length of every feature of a line layer, plus the total, in the chosen unit.
+    `geographic` True: coordinates are lon/lat and lengths are geodesic (WGS84). False: flat map metres."""
+    rows = [{"fid": i, "length": from_metres(geometry_length(f.get("geometry"), geographic), unit)}
+            for i, f in enumerate(features)]
+    return {"features": rows, "total": sum(r["length"] for r in rows), "unit": UNIT_SYMBOLS[unit.lower()]}
+
+
 def snap_to_cell_centres(raster: Raster, points) -> list[tuple[float, float]]:
     """Move each point to the centre of the raster cell it falls in."""
     rows, cols = raster.xy_to_rowcol([p[0] for p in points], [p[1] for p in points])

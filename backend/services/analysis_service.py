@@ -24,7 +24,7 @@ from core.terrain.slope_ellipsoid import ellipsoid_gradients, ellipsoid_slope
 from core.terrain.tpi import compute_tpi
 from config import get_settings
 from shared.errors import BadRequest
-from shared.layer_store import Layer, add_raster_layer, add_vector_layer, get_raster_layer
+from shared.layer_store import Layer, add_raster_layer, add_vector_layer, get_raster_layer, layer_store
 from shared.project_store import project
 
 
@@ -95,6 +95,26 @@ def distance(layer_id: str, points=None, pixels=None, units: str = "metres",
         if change is not None:
             result["elevation"] = {k: core_distance.from_metres(v, elevation_unit) for k, v in change.items()}
     return result
+
+
+def vector_lengths(layer_id: str, units: str = "metres") -> dict:
+    """Length of each line in a vector layer. A file you added is in lon/lat, so its lengths are
+    geodesic (like ArcMap's GEODESIC length); a tool result (contours ...) follows the DEM it came from."""
+    layer = layer_store.get(layer_id)
+    if layer.geojson is None:
+        raise BadRequest("This layer has no vector data.", code="not_a_vector")
+    geographic = True
+    if layer.tool is not None and layer.derived_from:
+        try:
+            geographic = is_geographic(layer_store.get(layer.derived_from).raster)
+        except Exception:
+            geographic = False
+    if units == "auto":
+        total_m = core_distance.feature_lengths(layer.geojson.get("features", []), geographic)["total"]
+        units = "kilometres" if total_m >= 1000 else "metres"
+    out = core_distance.feature_lengths(layer.geojson.get("features", []), geographic, units)
+    out["method"] = "geodesic" if geographic else "planar"
+    return out
 
 
 def area(layer_id: str, polygon=None, pixels=None, units: str = "square metres",
@@ -173,9 +193,17 @@ def hillshade(layer_id: str, azimuth: float, altitude: float, z_factor: float) -
                     lambda d, dx, dy: compute_hillshade(d, dx, dy, azimuth, altitude, z_factor))
 
 
-def slope(layer_id: str, units: str, method: str = "planar") -> dict:
-    label = f"slope ({units})" if method == "planar" else f"slope ({units}, {method})"
+def _resolve_method(method: str, raster) -> str:
+    """'auto' picks geodesic (true ground distances) for a degree DEM and planar for a projected one."""
+    if method != "auto":
+        return method
+    return "geodesic" if is_geographic(raster) else "planar"
+
+
+def slope(layer_id: str, units: str, method: str = "auto") -> dict:
     src = _source(layer_id)
+    method = _resolve_method(method, src.raster)
+    label = f"slope ({units})" if method == "planar" else f"slope ({units}, {method})"
     if method == "geodesic" and is_geographic(src.raster):
         # true 3D slope on the WGS84 ellipsoid, like ArcMap GEODESIC. ArcMap first squares non-square
         # degree cells (JAXA 2" x 1" -> 2" x 2"); we do the same, so the result is a coarser raster.
@@ -191,10 +219,11 @@ def slope(layer_id: str, units: str, method: str = "planar") -> dict:
                     lambda d, dx, dy: compute_slope(d, dx, dy, units, method))
 
 
-def aspect(layer_id: str, flat_as_minus_one: bool = False, method: str = "planar") -> dict:
+def aspect(layer_id: str, flat_as_minus_one: bool = False, method: str = "auto") -> dict:
     flat_value = -1.0 if flat_as_minus_one else None
-    label = "aspect" if method == "planar" else f"aspect ({method})"
     src = _source(layer_id)
+    method = _resolve_method(method, src.raster)
+    label = "aspect" if method == "planar" else f"aspect ({method})"
     if method == "geodesic" and is_geographic(src.raster):
         # direction of the plane fitted on the WGS84 ellipsoid, like ArcMap GEODESIC (cells squared first, as for slope)
         r = square_cells(src.raster) or src.raster

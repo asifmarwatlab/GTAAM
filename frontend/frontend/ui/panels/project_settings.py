@@ -21,7 +21,8 @@ AREA = [("Square metres", "square_metres"), ("Hectares", "hectares"), ("Square k
         ("Acres", "acres")]
 HEIGHT = [("Metres", "metres"), ("Feet", "feet")]
 SLOPE_UNIT = [("Degrees", "degrees"), ("Percent", "percent")]
-SLOPE_METHOD = [("Planar  (like ArcMap Slope)", "planar"), ("Geodesic  (true ground distances)", "geodesic")]
+SLOPE_METHOD = [("Automatic  (geodesic on degrees, planar on UTM)", "auto"), ("Planar  (like ArcMap Slope)", "planar"),
+                ("Geodesic  (true ground distances)", "geodesic")]
 COORD_FORMAT = [("Decimal degrees", "decimal"), ("Degrees, minutes, seconds", "dms")]
 AUTOSAVE = [("Off", 0), ("Every 1 minute", 1), ("Every 5 minutes", 5), ("Every 10 minutes", 10),
             ("Every 30 minutes", 30)]
@@ -221,11 +222,7 @@ class ProjectSettingsDialog(QDialog):
         sec = QLabel("ANALYSIS DEFAULTS")
         sec.setObjectName("psSection")
         c.addWidget(sec)
-        self.match = QCheckBox("Match ArcMap behaviour")
-        self.match.setObjectName("psSwitch")
-        self.match.setChecked(bool(settings.get("match_arcmap", True)))
-        c.addWidget(self.match)
-        self.method = _combo(SLOPE_METHOD, settings.get("slope_method", "planar"))
+        self.method = _combo(SLOPE_METHOD, settings.get("slope_method", "auto"))
         self._row(c, "Slope / aspect method", self.method)
         self.azimuth = QDoubleSpinBox()
         self.azimuth.setRange(0, 360)
@@ -245,20 +242,9 @@ class ProjectSettingsDialog(QDialog):
         self._row(c, "Hillshade azimuth", self.azimuth)
         self._row(c, "Hillshade altitude", self.altitude)
         self._row(c, "Contour interval", self.interval)
-        self._note(c, "Match ArcMap fixes the method to Planar and the hillshade to 315° / 45°, like ArcMap's own "
-                      "defaults. Untick it to choose your own. Each tool can still override these defaults.")
-        self.match.toggled.connect(self._arcmap_lock)
-        self._arcmap_lock(self.match.isChecked())
+        self._note(c, "Automatic uses the geodesic method on a degree DEM and the planar method on a projected one. "
+                      "Each tool can still override these defaults.")
         return page
-
-    def _arcmap_lock(self, on: bool) -> None:
-        """With Match ArcMap on, the settings ArcMap fixes are shown as ArcMap's values and cannot be edited."""
-        for widget in (self.method, self.azimuth, self.altitude):
-            widget.setEnabled(not on)
-        if on:
-            self.method.setCurrentIndex(max(0, self.method.findData("planar")))
-            self.azimuth.setValue(315)
-            self.altitude.setValue(45)
 
     def _page_display(self, settings: dict) -> QWidget:
         page, c = self._card("Display")
@@ -307,7 +293,7 @@ class ProjectSettingsDialog(QDialog):
                 "resampling": self.resampling.currentData(),
                 "distance_unit": self.distance.currentData(), "area_unit": self.area.currentData(),
                 "height_unit": self.height.currentData(), "slope_unit": self.slope_unit.currentData(),
-                "match_arcmap": self.match.isChecked(), "slope_method": self.method.currentData(),
+                "slope_method": self.method.currentData(),
                 "hillshade_azimuth": float(self.azimuth.value()), "hillshade_altitude": float(self.altitude.value()),
                 "contour_interval": float(self.interval.value()),
                 "decimal_places": int(self.decimals.value()), "scale_bar": self.scale_bar.isChecked(),

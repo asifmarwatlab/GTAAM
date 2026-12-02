@@ -23,6 +23,12 @@ def distance(req: DistanceRequest):
     return service.distance(req.layer_id, req.points, req.pixels, req.units, req.include_elevation, req.snap)
 
 
+@measure_router.get("/vector-lengths/{layer_id}")
+def vector_lengths(layer_id: str, units: Literal["metres", "kilometres", "feet", "miles", "auto"] = "metres"):
+    """Length of every line in a vector layer (geodesic for a layer added from a file) and the total."""
+    return service.vector_lengths(layer_id, units)
+
+
 @measure_router.post("/area")
 def area(req: AreaRequest):
     """Area and perimeter of a polygon: geodesic on geographic DEMs, planar on projected ones."""

@@ -26,7 +26,7 @@ class Layer:
     id: str = field(default_factory=new_id)
     raster: Raster | None = None
     geojson: dict | None = None
-    source: str | None = None                   # file path (or URL template for basemaps)
+    source: str | None = None                   # file path
     visible: bool = True
     opacity: float = 1.0
     derived_from: str | None = None
@@ -42,6 +42,9 @@ class Layer:
         if self.raster is not None:
             d.update(self.raster.summary())
             d["pixel_size_m"] = list(cell_size_meters(self.raster))    # ground size of one cell, metres
+        elif self.kind == "basemap":                                    # a picture file: same facts as a raster
+            d.update({k: self.meta[k] for k in ("width", "height", "bounds", "crs", "pixel_size", "pixel_size_m")
+                      if k in self.meta})
         return d
 
 

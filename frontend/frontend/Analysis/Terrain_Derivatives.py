@@ -17,7 +17,7 @@ GROUP = {
              fields=[
                  dict(type="layer", label="Input DEM"),
                  dict(type="combo", label="Output units", setting="slope_unit", options=["Degrees", "Percent rise"]),
-                 dict(type="combo", label="Method", setting="slope_method", options=["Planar", "Geodesic"]),
+                 dict(type="combo", label="Method", setting="slope_method", options=["Automatic", "Planar", "Geodesic"]),
              ]),
         dict(id="an-aspect", label="Aspect", icon="compass", kind="panel",
              handler="terrain_derivative", run_label="Run",
@@ -25,7 +25,7 @@ GROUP = {
              fields=[
                  dict(type="layer", label="Input DEM"),
                  dict(type="check", label="Flat areas as -1", value=True),
-                 dict(type="combo", label="Method", setting="slope_method", options=["Planar", "Geodesic"]),
+                 dict(type="combo", label="Method", setting="slope_method", options=["Automatic", "Planar", "Geodesic"]),
              ]),
         dict(id="an-curvature", label="Curvature", icon="contours", kind="panel",
              handler="terrain_derivative", run_label="Run",

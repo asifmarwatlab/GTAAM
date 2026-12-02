@@ -195,3 +195,14 @@ def test_surface_area_flat_and_tilted():
     ramp = Raster(np.tile(cols, (100, 1)), tf, "EPSG:32643")
     t = surface_area(ramp, box)
     assert abs(t["surface_to_flat_ratio"] - 2 ** 0.5) < 1e-6
+
+
+def test_profile_distance_axis_is_geodesic_metres_at_65_north():
+    # ArcMap's Stack Profile reports this line as 0.7405 (degrees); the true length is 54,037.308 m
+    # (GeographicLib / Karney: 36,248.245 m + 17,789.063 m). Walking east-west at 65 N is much
+    # shorter per degree than north-south, so degrees x 111,320 would be 52 % too long.
+    from tests.conftest import make_hill
+    from core.measure.profile import elevation_profile
+    out = elevation_profile(make_hill(geographic=True), [(60.2, 65.2), (60.5, 65.5), (60.8, 65.6)], True, 50)
+    assert out["total_distance"] == pytest.approx(54037.308, abs=0.01)
+    assert out["distance"][-1] == pytest.approx(54037.308, abs=0.01)

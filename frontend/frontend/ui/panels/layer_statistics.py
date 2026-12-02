@@ -151,7 +151,7 @@ class SampleWorkspace:
         self.contours = []
         # map canvases: ws.layers and ws.regions are always those of the active canvas
         self.canvases = [{"id": "canvas-1", "name": "Map Canvas 1", "layers": self.layers,
-                          "regions": self.regions, "settings": {}}]
+                          "regions": self.regions, "settings": {}, "bookmarks": []}]
         self.active_canvas = "canvas-1"
         self.orphans: list[Layer] = []       # layers of closed canvases: still in the project
 
@@ -164,7 +164,7 @@ class SampleWorkspace:
 
     def add_canvas(self, cid: str, name: str) -> None:
         """A new canvas starts empty, like ArcGIS Pro's New Map."""
-        self.canvases.append({"id": cid, "name": name, "layers": [], "regions": [], "settings": {}})
+        self.canvases.append({"id": cid, "name": name, "layers": [], "regions": [], "settings": {}, "bookmarks": []})
 
     def rename_canvas(self, cid: str, name: str) -> None:
         self.canvas_entry(cid)["name"] = name
@@ -187,8 +187,23 @@ class SampleWorkspace:
                 vis, op = (l.visible, l.opacity) if live else c["settings"].get(l.id, (l.visible, l.opacity))
                 layers.append({"id": l.id, "visible": bool(vis), "opacity": max(0.0, min(1.0, op / 100))})
             out.append({"id": c["id"], "name": c["name"], "layers": layers,
-                        "regions": [[list(pt) for pt in poly] for poly in c["regions"]]})
+                        "regions": [[list(pt) for pt in poly] for poly in c["regions"]],
+                        "bookmarks": [dict(b) for b in c.get("bookmarks", [])]})
         return out
+
+    # ----- bookmarks (saved views of the active canvas) ----------------------
+    def bookmarks(self) -> list[dict]:
+        return self.canvas_entry(self.active_canvas).setdefault("bookmarks", [])
+
+    def add_bookmark(self, name: str, extent) -> dict:
+        marks = self.bookmarks()
+        taken = {int(b["id"][2:]) for b in marks if b["id"][2:].isdigit()}
+        mark = {"id": f"bm{max(taken, default=0) + 1}", "name": name, "extent": [float(v) for v in extent]}
+        marks.append(mark)
+        return mark
+
+    def bookmark_name_taken(self, name: str, skip_id: str | None = None) -> bool:
+        return any(b["name"].lower() == name.lower() and b["id"] != skip_id for b in self.bookmarks())
 
     def load_canvases(self, saved: list[dict], active: str | None) -> None:
         """Rebuild the canvases of an opened project from what the backend sent.
@@ -206,10 +221,12 @@ class SampleWorkspace:
                 used.add(l.id)
             regions = [[tuple(pt) for pt in poly] for poly in (c.get("regions") or [])]
             self.canvases.append({"id": c["id"], "name": c["name"], "layers": layers,
-                                  "regions": regions, "settings": settings})
+                                  "regions": regions, "settings": settings,
+                                  "bookmarks": [dict(b) for b in (c.get("bookmarks") or [])]})
         self.orphans = [l for l in everything.values() if l.id not in used]
         if not self.canvases:
-            self.canvases = [{"id": "canvas-1", "name": "Map Canvas 1", "layers": [], "regions": [], "settings": {}}]
+            self.canvases = [{"id": "canvas-1", "name": "Map Canvas 1", "layers": [], "regions": [], "settings": {},
+                              "bookmarks": []}]
         if active not in {c["id"] for c in self.canvases}:
             active = self.canvases[0]["id"]
         cur = self.canvas_entry(active)
@@ -379,6 +396,25 @@ class SampleWorkspace:
         self.layers.append(layer)
         return layer
 
+    def add_basemap_image(self, layer_id: str, name: str, rgba: np.ndarray, source: str, metadata: dict) -> Layer:
+        """A basemap: a georeferenced colour picture (from a file on this computer) drawn under the rasters."""
+        if rgba.ndim != 3 or rgba.shape[2] != 4:
+            raise ValueError("Basemap image must be an RGBA array.")
+        w, h = metadata.get("width"), metadata.get("height")
+        if not isinstance(w, int) or not isinstance(h, int) or w <= 0 or h <= 0:
+            raise ValueError("Backend returned invalid basemap dimensions.")
+        layer = Layer(
+            id=layer_id, name=name, sub=f"{w} × {h} pixels", group="basemap", kind="base", visible=True,
+            desc=source, rgba=np.ascontiguousarray(rgba), user_added=True,
+            source_width=w, source_height=h, bounds=metadata.get("bounds"), crs=metadata.get("crs"),
+            pixel_size=metadata.get("pixel_size"), pixel_size_m=metadata.get("pixel_size_m"),
+        )
+        self.layers.append(layer)
+        return layer
+
+    def basemaps(self) -> list[Layer]:
+        return [l for l in self.layers if l.group == "basemap" and l.rgba is not None]
+
     def add_contour_layer(
         self,
         layer_id: str,
@@ -434,8 +470,11 @@ class SampleWorkspace:
 
     def reference_raster(self) -> Optional[Layer]:
         """The first raster with real coordinates: the canvas counts in its cells."""
-        return next((l for l in self.layers if l.group == "raster" and l.data is None and l.rgba is not None
-                     and l.bounds and l.crs), None)
+        ref = next((l for l in self.layers if l.group == "raster" and l.data is None and l.rgba is not None
+                    and l.bounds and l.crs), None)
+        if ref is None:                          # only a basemap on the map: the canvas counts in its pixels
+            ref = next((l for l in self.basemaps() if l.data is None and l.bounds and l.crs), None)
+        return ref
 
     def placement(self, lyr: Layer):
         """Six numbers that move the layer's picture to its true place on the canvas, or None to draw it as before."""
@@ -457,7 +496,7 @@ class SampleWorkspace:
         x0 = y0 = 0.0
         x1 = y1 = 0.0
         has_raster = False
-        for lyr in self.rasters():
+        for lyr in self.rasters() + self.basemaps():
             if lyr.visible or not only_visible:
                 shape = lyr.data.shape if lyr.data is not None else (
                     lyr.rgba.shape[:2] if lyr.rgba is not None else None
@@ -533,6 +572,16 @@ class SampleWorkspace:
                      ("Interval", DASH, "m"), ("Index every", DASH, "m")]
             props = [("Geometry", "Polyline"), ("Coordinate system", self.CRS_NAME),
                      ("EPSG", str(self.EPSG))]
+        elif lyr.group == "basemap" and lyr.source_width:
+            crs = lyr.crs or DASH
+            info = dict(describe_crs(None if crs == DASH else crs))
+            system, epsg = info.get("Coordinate system", DASH), info.get("EPSG", DASH)
+            ground = f"{lyr.pixel_size_m[0]:,.1f} m" if lyr.pixel_size_m else DASH
+            cards = [("Width", f"{lyr.source_width:,}", "px"), ("Height", f"{lyr.source_height:,}", "px"),
+                     ("Pixel size", ground, ""), ("Type", "Picture", "")]
+            props = [("Coordinate system", f"{system} (EPSG:{epsg})" if DASH not in (system, epsg) else system),
+                     ("Bounds", format_bounds(lyr.bounds, crs) if lyr.bounds is not None else DASH),
+                     ("Source", lyr.desc or DASH)]
         elif lyr.shapes and lyr.vec_info:
             m = lyr.vec_info.get("meta") or {}
             crs = str(m.get("crs") or DASH)
@@ -559,6 +608,22 @@ class SampleWorkspace:
 # ----------------------------------------------------------------------------
 # small custom widgets
 # ----------------------------------------------------------------------------
+def format_bounds(bounds, crs) -> str:
+    """'X  313,152.78 → 407,667.38' on one line and 'Y ...' on the next, in full numbers (no 3.6e+06)."""
+    left, bottom, right, top = bounds
+    places = 5 if pixel_unit(crs).strip() == "\u00b0" else 2
+    f = lambda v: f"{float(v):,.{places}f}"
+    return f"X  {f(left)} \u2192 {f(right)}\nY  {f(bottom)} \u2192 {f(top)}"
+
+
+def format_number(value) -> str:
+    """-9999.0 -> '-9999'; anything that is not a number is shown as it is."""
+    try:
+        return f"{float(value):g}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
 class RampBar(QWidget):
     """Colour ramp (vertical for the legend, horizontal under the histogram)."""
 
@@ -634,7 +699,7 @@ def _repolish(w: QWidget) -> None:
 _SETTINGS_PROVIDER: Optional[Callable[[], dict]] = None
 _SETTING_LABELS = {
     "slope_unit": {"degrees": "Degrees", "percent": "Percent rise"},
-    "slope_method": {"planar": "Planar", "geodesic": "Geodesic"},
+    "slope_method": {"auto": "Automatic", "planar": "Planar", "geodesic": "Geodesic"},
 }
 
 
@@ -645,7 +710,6 @@ def set_settings_provider(fn: Optional[Callable[[], dict]]) -> None:
 
 
 _CACHE: dict = {"at": 0.0, "value": {}}
-ARCMAP_DEFAULTS = {"slope_method": "planar", "hillshade_azimuth": 315.0, "hillshade_altitude": 45.0}
 
 
 def invalidate_project_defaults() -> None:
@@ -667,14 +731,11 @@ def _project_defaults() -> dict:
 
 
 def field_default(field: dict, defaults: dict):
-    """The value a field should open with: the project setting if the field follows one, else its own value.
-    With Match ArcMap on, the settings that ArcMap fixes (planar, hillshade 315 / 45) win."""
+    """The value a field should open with: the project setting if the field follows one, else its own value."""
     name = field.get("setting")
     if not name or defaults.get(name) is None:
         return field.get("value")
     value = defaults[name]
-    if defaults.get("match_arcmap") and name in ARCMAP_DEFAULTS:
-        value = ARCMAP_DEFAULTS[name]
     return _SETTING_LABELS.get(name, {}).get(value, value)
 
 
@@ -1374,6 +1435,7 @@ class InspectorPane(QFrame):
         stats = self.ws.stats(lyr) if lyr else None
         has_values = bool(stats and stats["count"])
         is_raster_view = lyr is None or lyr.data is not None or lyr.group == "raster"
+        details: Optional[list[tuple[str, str]]] = None      # rows kept behind the collapsed 'Details' row
 
         if is_raster_view:
             unit = lyr.unit if lyr else ""
@@ -1435,23 +1497,27 @@ class InspectorPane(QFrame):
                     if lyr.pixel_size is not None else f"{self.ws.CELL:g} × {self.ws.CELL:g} m"
                 )
                 nodata_count = stats.get("nodata_count") if stats else None
-                bounds = (
-                    ", ".join(f"{coordinate:g}" for coordinate in lyr.bounds)
-                    if lyr.bounds is not None else DASH
-                )
-                rows = [*describe_crs(None if crs == DASH else crs),
-                        ("Pixel size", pixel_size), ("Dimensions", dimensions),
-                        ("NoData pixels", str(nodata_count) if nodata_count is not None else DASH),
-                        ("NoData value", str(lyr.nodata) if lyr.nodata is not None else DASH),
-                        ("Bounds", bounds), ("Bands", "1")]
+                bounds = format_bounds(lyr.bounds, crs) if lyr.bounds is not None else DASH
+                info = dict(describe_crs(None if crs == DASH else crs))
+                system, epsg = info.get("Coordinate system", DASH), info.get("EPSG", DASH)
+                system_text = f"{system} (EPSG:{epsg})" if DASH not in (system, epsg) else system
+                nodata_text = DASH
+                if nodata_count is not None:
+                    nodata_text = f"{nodata_count:,}"
+                    if lyr.nodata is not None:
+                        nodata_text += f" (value {format_number(lyr.nodata)})"
+                rows = [("Coordinate system", system_text), ("Pixel size", pixel_size),
+                        ("Dimensions", dimensions), ("NoData pixels", nodata_text), ("Bounds", bounds)]
+                details = [(k, info[k]) for k in ("Type", "Projection", "Datum", "Units") if k in info]
+                details += [("NoData value", format_number(lyr.nodata) if lyr.nodata is not None else DASH),
+                            ("Bands", "1")]
                 base = next((r for r in self.ws.rasters() if r.id != lyr.id and r.crs), None)
                 if base is not None and lyr.crs and str(base.crs) != str(lyr.crs):
                     # the map draws every raster on its own cell grid, so layers in different systems do not overlap
-                    rows.append(("Map placement", f"Own grid (differs from {base.name}: {base.crs})"))
+                    details.append(("Map placement", f"Own grid (differs from {base.name}: {base.crs})"))
             else:
-                rows = [("Coordinate system", DASH), ("Type", DASH), ("EPSG", DASH), ("Pixel size", DASH),
-                        ("Dimensions", DASH), ("NoData pixels", DASH),
-                        ("NoData value", DASH), ("Bounds", DASH), ("Bands", DASH)]
+                rows = [("Coordinate system", DASH), ("Pixel size", DASH), ("Dimensions", DASH),
+                        ("NoData pixels", DASH), ("Bounds", DASH)]
             section = "Properties"
         else:
             cards, rows = self.ws.vector_summary(lyr)
@@ -1460,7 +1526,7 @@ class InspectorPane(QFrame):
             section = "Properties"
 
         v.addLayout(self._section_label(section, ""))
-        v.addWidget(self._prop_table(rows))
+        v.addWidget(self._prop_table(rows, details))
 
         v.addLayout(self._section_label("Display opacity", ""))
         orow = QHBoxLayout()
@@ -1516,27 +1582,67 @@ class InspectorPane(QFrame):
             g.addWidget(card, i // 2, i % 2)
         return g
 
-    def _prop_table(self, rows: list[tuple[str, str]]) -> QWidget:
+    @staticmethod
+    def _prop_row(key: str, val: str, last: bool) -> QFrame:
+        r = QFrame()
+        r.setObjectName("propRow")
+        r.setProperty("last", last)
+        rl = QHBoxLayout(r)
+        rl.setContentsMargins(10, 7, 10, 7)
+        a = QLabel(key)
+        a.setObjectName("propKey")
+        a.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        b = QLabel(val)
+        b.setObjectName("propValue")
+        b.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        b.setWordWrap(True)
+        rl.addWidget(a)
+        rl.addWidget(b, 1)
+        return r
+
+    def _prop_table(self, rows: list[tuple[str, str]], details: Optional[list[tuple[str, str]]] = None) -> QWidget:
+        """The Properties card. `details` are the less used rows, kept behind a collapsed 'Details' row."""
         t = QFrame()
         t.setObjectName("propTable")
         l = QVBoxLayout(t)
         l.setContentsMargins(0, 0, 0, 0)
         l.setSpacing(0)
         for i, (k, val) in enumerate(rows):
-            r = QFrame()
-            r.setObjectName("propRow")
-            r.setProperty("last", i == len(rows) - 1)
-            rl = QHBoxLayout(r)
-            rl.setContentsMargins(10, 7, 10, 7)
-            a = QLabel(k)
-            a.setObjectName("propKey")
-            b = QLabel(val)
-            b.setObjectName("propValue")
-            b.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            b.setWordWrap(True)
-            rl.addWidget(a)
-            rl.addWidget(b, 1)
-            l.addWidget(r)
+            l.addWidget(self._prop_row(k, val, i == len(rows) - 1 and not details))
+        if details:
+            head = _Clickable()
+            head.setObjectName("propRow")
+            head.setProperty("last", True)
+            head.setCursor(Qt.CursorShape.PointingHandCursor)
+            hl = QHBoxLayout(head)
+            hl.setContentsMargins(10, 7, 10, 7)
+            title = QLabel("Details")
+            title.setObjectName("propKey")
+            arrow = QLabel()
+            arrow.setPixmap(pixmap("chevron_right", "#4b6573", 16))
+            hl.addWidget(title)
+            hl.addStretch(1)
+            hl.addWidget(arrow)
+            l.addWidget(head)
+            body = QFrame()
+            body.setObjectName("propDetails")
+            bl = QVBoxLayout(body)
+            bl.setContentsMargins(0, 0, 0, 0)
+            bl.setSpacing(0)
+            for i, (k, val) in enumerate(details):
+                bl.addWidget(self._prop_row(k, val, i == len(details) - 1))
+            body.setVisible(False)
+            l.addWidget(body)
+
+            def toggle() -> None:
+                opened = not body.isVisible()
+                body.setVisible(opened)
+                arrow.setPixmap(pixmap("chevron" if opened else "chevron_right", "#4b6573", 16))
+                head.setProperty("last", not opened)         # no line under the header while it is closed
+                head.style().unpolish(head)
+                head.style().polish(head)
+
+            head.clicked.connect(toggle)
         return t
 
     # ----- tool settings page -----------------------------------------------

@@ -1,0 +1,25 @@
+# GTAAM - ONE environment for the whole app (window + backend).
+# Python 3.13, 64-bit Windows.  From the project root:
+#   py -3.13 -m venv .venv
+#   .venv\Scripts\activate
+#   pip install -r requirements.txt
+# Versions are the ones the backend was tested with (validation against ArcMap, Nov-Dec 2026).
+
+# ---- window (frontend) ----
+PyQt6==6.12.0
+PyQt6-Qt6==6.12.0
+PyQt6_sip==13.13.0
+matplotlib==3.11.2      # only for the Elevation Profile graph
+pyproj==3.7.2           # coordinate systems in the window
+
+# ---- backend ----
+fastapi==0.162.0
+starlette==1.10.0
+uvicorn==0.54.0
+pydantic==2.14.2
+pydantic-settings==2.16.2
+httpx==0.28.1           # the window talks to the backend with it
+numpy==2.5.4
+rasterio==1.5.2
+fiona==1.10.1           # shapefile / GeoPackage / GPX / GML
+contourpy==1.4.0

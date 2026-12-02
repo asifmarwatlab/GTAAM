@@ -61,7 +61,7 @@ Then compare with QGIS: `py scripts/qgis_compare.py out/slope.tif qgis_slope.tif
 | Tab | Group | Buttons |
 |---|---|---|
 | File | project | New, Open, Save, Save As |
-| | add_data | Add Raster, Add Vector (GeoJSON), Add Basemap, layer list/rename/opacity/order/remove |
+| | add_data | Add Raster, Add Vector (GeoJSON), Add Basemap (a georeferenced image file such as a satellite GeoTIFF; files only, no online maps), layer list/rename/opacity/order/remove |
 | | export | Map Image (PNG), Elevations (GeoTIFF), Statistics (JSON/CSV) |
 | | workspace | Reset, Fullscreen, Exit |
 | View | navigate | Explore, Full Extent, Zoom In/Out, Zoom to Layer |

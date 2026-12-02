@@ -11,7 +11,7 @@ class LayerRequest(BaseModel):
 
 class AspectRequest(LayerRequest):
     flat_as_minus_one: bool = False
-    method: Literal["planar", "geodesic"] = "planar"
+    method: Literal["auto", "planar", "geodesic"] = "auto"     # auto: geodesic on a degree DEM, planar on a projected one
 
 
 class DistanceRequest(LayerRequest):
@@ -62,7 +62,7 @@ class HillshadeRequest(LayerRequest):
 
 class SlopeRequest(LayerRequest):
     units: Literal["degrees", "percent"] = "degrees"
-    method: Literal["planar", "geodesic"] = "planar"     # like ArcMap's Method: Horn, or least-squares plane
+    method: Literal["auto", "planar", "geodesic"] = "auto"     # auto: geodesic on a degree DEM, planar on a projected one
 
 
 class ContoursRequest(LayerRequest):

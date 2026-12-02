@@ -37,7 +37,7 @@ class MapCanvas(QWidget):
     hintChanged = pyqtSignal(str)             
     statusMessage = pyqtSignal(str)
 
-    MIN_SCALE, MAX_SCALE = 0.04, 80.0
+    MIN_SCALE, MAX_SCALE = 0.0005, 80.0
 
     def __init__(self, ws: SampleWorkspace) -> None:
         super().__init__()
@@ -111,6 +111,24 @@ class MapCanvas(QWidget):
         self.update()
         self.viewChanged.emit()
 
+    def view_extent(self) -> tuple[float, float, float, float]:
+        """The part of the map on screen, in canvas cells (x0, y0, x1, y1). This is what a bookmark keeps."""
+        x0, y0 = self.to_cell(0, 0)
+        x1, y1 = self.to_cell(max(self.width(), 1), max(self.height(), 1))
+        return x0, y0, x1, y1
+
+    def zoom_to_extent(self, extent) -> None:
+        """Show exactly this area (canvas cells), centred, with no extra margin."""
+        x0, y0, x1, y1 = extent
+        w, h = max(self.width(), 1), max(self.height(), 1)
+        ew, eh = max(x1 - x0, 1e-9), max(y1 - y0, 1e-9)
+        self.scale = max(self.MIN_SCALE, min(self.MAX_SCALE, min(w / ew, h / eh)))
+        self.ox = w / 2 - (x0 + ew / 2) * self.scale
+        self.oy = h / 2 - (y0 + eh / 2) * self.scale
+        self._fitted = True
+        self.update()
+        self.viewChanged.emit()
+
     def zoom_by(self, factor: float, anchor: QPointF | None = None) -> None:
         a = anchor or QPointF(self.width() / 2, self.height() / 2)
         cx, cy = self.to_cell(a.x(), a.y())
@@ -131,7 +149,7 @@ class MapCanvas(QWidget):
 
     def zoom_to_layer(self, lid: str) -> None:
         lyr = self.ws.layer(lid)
-        if lyr.group == "raster":
+        if lyr.group in ("raster", "basemap"):
             shape = lyr.data.shape if lyr.data is not None else (
                 lyr.rgba.shape[:2] if lyr.rgba is not None else None
             )
@@ -412,6 +430,21 @@ class MapCanvas(QWidget):
         p.translate(self.ox, self.oy)
         p.scale(s, s)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, s < 2.5)
+
+        for lyr in ws.basemaps():                # basemaps: pictures under every other layer
+            if not lyr.visible:
+                continue
+            p.setOpacity(lyr.opacity / 100)
+            h, w = lyr.rgba.shape[:2]
+            place = ws.placement(lyr)
+            if place is None:
+                p.drawImage(QRectF(lyr.col0, 0, w, h), self._image(lyr))
+            else:
+                p.save()
+                p.setTransform(QTransform(*place[:2], *place[2:4], *place[4:]), True)
+                p.drawImage(QRectF(0, 0, w, h), self._image(lyr))
+                p.restore()
+        p.setOpacity(1)
 
         raster_order = ("east", "slope", "dem", "hillshade")
         rasters = [vis[lid] for lid in raster_order if lid in vis]
@@ -1277,7 +1310,7 @@ class MapSection(QFrame):
             self.clear_pixel()
             return
         lyr = self.ws.layer(self.selected_layer_id)
-        if lyr.user_added and lyr.data is None and lyr.rgba is not None:
+        if lyr.user_added and lyr.data is None and lyr.rgba is not None and lyr.group != "basemap":
             display_height, display_width = lyr.rgba.shape[:2]
             place = self.ws.placement(lyr)
             if place is not None:                    # pointer is in canvas cells; find the pixel of this picture under it

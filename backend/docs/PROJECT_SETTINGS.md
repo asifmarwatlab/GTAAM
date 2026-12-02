@@ -52,7 +52,7 @@ validated by the backend and saved in the .gtm file; an old project gets the def
 | Units | distance_unit | metres, kilometres, feet, miles |
 | | area_unit | hectares, square_metres, square_kilometres, acres |
 | | height_unit / slope_unit | metres, feet / degrees, percent |
-| Analysis defaults | match_arcmap, slope_method | true / planar, geodesic |
+| Analysis defaults | slope_method | auto, planar, geodesic (auto = geodesic on a degree DEM, planar on a projected one) |
 | | hillshade_azimuth, hillshade_altitude, contour_interval | 315, 45, 100 |
 | Display | decimal_places, scale_bar, coordinate_format | 4 (0-8), true, decimal / dms |
 | Project | author, auto_save_minutes | "", 0 / 1, 5, 10, 30 |
@@ -60,7 +60,7 @@ validated by the backend and saved in the .gtm file; an old project gets the def
 
 **What changes results today:** Analyze in UTM, UTM zone, resampling (backend). **Applied by the frontend:** analysis defaults (slope units and method, aspect method, hillshade azimuth/altitude,
 contour interval): a tool field tagged `setting="..."` opens with the project's saved value. **Also applied:** decimal places and height unit (Statistics cards), distance unit (Distance and Elevation Profile windows), area unit (Area window).
-Also applied: Match ArcMap (forces planar and hillshade 315/45 in the tool defaults), scale bar (same switch as View), coordinate format (decimal or DMS in the Pixel Inspector), auto-save (checked once a minute; saves only a project that already has a file and unsaved changes).
+Also applied: scale bar (same switch as View), coordinate format (decimal or DMS in the Pixel Inspector), auto-save (checked once a minute; saves only a project that already has a file and unsaved changes).
 Author: stamped as a credit line (author and date) on exported map images.
 **Stored only so far:** preview resolution, memory limit.
 

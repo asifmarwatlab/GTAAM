@@ -7,6 +7,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
+from core.raster.basemap import basemap_facts
 from core.raster.reader import read_raster
 from core.raster.writer import write_geotiff
 from core.vector.reader import read_vector
@@ -41,7 +42,7 @@ def default_settings() -> dict:
         # units
         "distance_unit": "metres", "area_unit": "hectares", "height_unit": "metres", "slope_unit": "degrees",
         # analysis defaults
-        "match_arcmap": True, "slope_method": "planar", "hillshade_azimuth": 315.0, "hillshade_altitude": 45.0,
+        "slope_method": "auto", "hillshade_azimuth": 315.0, "hillshade_altitude": 45.0,
         "contour_interval": 100.0,
         # display
         "decimal_places": 4, "scale_bar": True, "coordinate_format": "decimal",
@@ -103,6 +104,7 @@ class ProjectStore:
         for c in canvases:
             c = dict(c)
             c["layers"] = [l for l in c.get("layers", []) if l["id"] in keep]
+            c.setdefault("bookmarks", [])          # projects saved before bookmarks existed
             out.append(c)
         return out
 
@@ -171,12 +173,12 @@ class ProjectStore:
                     source = None
                 if source:
                     layer.source = source
-            if source is None and layer.kind != "basemap":
+            if source is None:
                 skipped.append(layer.name)
                 continue
             saved.append({"id": layer.id, "name": layer.name, "kind": layer.kind,
                           "source": source,
-                          "source_rel": self._rel(source, target_p.parent) if source and layer.kind != "basemap" else None,
+                          "source_rel": self._rel(source, target_p.parent) if source else None,
                           "visible": layer.visible, "opacity": layer.opacity,
                           "derived_from": layer.derived_from, "tool": layer.tool,
                           "meta": layer.meta})
@@ -217,9 +219,9 @@ class ProjectStore:
         missing = []
         for entry in doc.get("layers", []):                 # bottom first, so add() stacks right
             kind = entry["kind"]
-            src = self._find(entry, p.parent) if kind != "basemap" else entry.get("source")
+            src = self._find(entry, p.parent)
             try:
-                if kind != "basemap" and src is None:
+                if src is None:
                     raise FileNotFoundError(entry.get("source"))
                 layer = Layer(id=entry["id"], name=entry["name"], kind=kind, source=src,
                               visible=entry.get("visible", True),
@@ -227,6 +229,8 @@ class ProjectStore:
                               derived_from=entry.get("derived_from"), tool=entry.get("tool"))
                 if kind == "raster":
                     layer.raster = read_raster(src)
+                elif kind == "basemap":
+                    layer.meta = basemap_facts(src)
                 elif kind == "vector":
                     if Path(src).suffix.lower() in (".geojson", ".json"):
                         layer.geojson = json.loads(Path(src).read_text(encoding="utf-8"))
@@ -238,7 +242,10 @@ class ProjectStore:
         self.name = doc.get("name", p.stem)
         self.created = doc.get("created", _now())
         self.workspace = {**default_workspace(), **doc.get("workspace", {})}
-        self.settings = {**default_settings(), **(doc.get("settings") or {})}     # older projects: defaults
+        saved = doc.get("settings") or {}
+        defaults = default_settings()
+        # older projects: missing settings get defaults; settings that no longer exist (e.g. match_arcmap) are dropped
+        self.settings = {**defaults, **{k: v for k, v in saved.items() if k in defaults}}
         self.gui = doc.get("gui", {}) or {}
         here = {l.id for l in layer_store.list()}
         entries = [e for e in doc.get("layers", []) if e.get("id") in here]
